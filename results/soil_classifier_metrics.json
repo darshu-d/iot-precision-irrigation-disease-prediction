@@ -1,0 +1,73 @@
+{
+  "n_train": 1600,
+  "n_test": 400,
+  "knn_best_params": {
+    "knn__n_neighbors": 5,
+    "knn__weights": "uniform"
+  },
+  "knn_cv_accuracy": 0.9556,
+  "test_results": {
+    "KNN": {
+      "accuracy": 0.94,
+      "macro_f1": 0.9268
+    },
+    "Random Forest": {
+      "accuracy": 0.9525,
+      "macro_f1": 0.9399
+    },
+    "Decision Tree": {
+      "accuracy": 0.94,
+      "macro_f1": 0.9254
+    }
+  },
+  "knn_confusion_matrix": {
+    "labels": [
+      "dry",
+      "little dry",
+      "little wet",
+      "wet"
+    ],
+    "matrix": [
+      [
+        124,
+        4,
+        0,
+        0
+      ],
+      [
+        3,
+        82,
+        2,
+        0
+      ],
+      [
+        0,
+        3,
+        48,
+        7
+      ],
+      [
+        0,
+        0,
+        5,
+        122
+      ]
+    ]
+  },
+  "field_samples_dec2023": {
+    "n": 10,
+    "matches": 10,
+    "predictions": [
+      "wet",
+      "wet",
+      "wet",
+      "wet",
+      "wet",
+      "wet",
+      "wet",
+      "little wet",
+      "wet",
+      "wet"
+    ]
+  }
+}

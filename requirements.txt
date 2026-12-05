@@ -1,0 +1,9 @@
+numpy
+pandas
+scikit-learn
+joblib
+paho-mqtt>=2.0
+pillow
+matplotlib
+pytest
+tensorflow>=2.15   # leaf-disease training (Colab); not needed for the edge controller
