@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+# large / downloaded
+data/okra_leaves/
+data/*.zip
+models/disease/
+results/irrigation_log.csv

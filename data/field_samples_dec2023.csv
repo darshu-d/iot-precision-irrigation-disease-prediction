@@ -1,0 +1,11 @@
+reading,soil_moisture,temperature,status,note
+1,92,,wet,
+2,89,,wet,
+3,85,,wet,
+4,79,,wet,
+5,76,,wet,
+6,74,,wet,
+7,70,,wet,
+8,68,,little wet,irrigation started
+9,92,,wet,after irrigation
+10,88,,wet,
