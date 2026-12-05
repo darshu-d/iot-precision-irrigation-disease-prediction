@@ -60,7 +60,7 @@ Real field log from December 2023 (soil moisture %): 92, 89, 85, 79, 76, 74, 70 
 - In the **end-to-end MQTT test** (controller + 2 simulated zones × 25 readings), soil moisture stayed between 61% and 83%. The pump was switched on 12 times and was never on while it rained ([`results/e2e_simulation_log.csv`](results/e2e_simulation_log.csv)).
 - The simulated data has deliberate noise near the class boundaries, so these accuracies are lower than the prototype's 97.61% and should not be compared one-to-one.
 
-**Leaf disease models.** *To be filled after Colab training* (see below). `disease/train.py` writes the comparison table to `results/disease/comparison.md`.
+**Leaf disease models.** *To be filled after Colab training* (see below). `disease/train.py` makes a stratified 70 / 15 / 15 train / validation / test split (every class in every split, no image in two splits). It uses class weights for the uneven classes, and fine-tunes the top of the ImageNet backbones. Validation is used only for early stopping; scores are reported on the held-out test set in `results/disease/comparison.md`.
 
 ## Project structure
 

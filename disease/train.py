@@ -20,6 +20,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow as tf
 from sklearn.metrics import classification_report, confusion_matrix
+from sklearn.model_selection import train_test_split
+from sklearn.utils.class_weight import compute_class_weight
 
 from disease.models import IMG_SIZE, MODELS
 
@@ -29,15 +31,68 @@ OUT_DIR = ROOT / "models" / "disease"
 RESULTS_DIR = ROOT / "results" / "disease"
 
 
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp"}
+
+
+def split_files(data_dir: Path, val_size: float = 0.15, test_size: float = 0.15, seed: int = 42):
+    """Stratified train / validation / test split of the image files.
+
+    Every class keeps the same share in each split, and no image is in two splits.
+    Validation is used for early stopping; test is only used once, for the final scores.
+    """
+    class_names = sorted(p.name for p in data_dir.iterdir() if p.is_dir())
+    paths, labels = [], []
+    for idx, name in enumerate(class_names):
+        files = sorted(f for f in (data_dir / name).iterdir() if f.suffix.lower() in IMAGE_EXTS)
+        paths += [str(f) for f in files]
+        labels += [idx] * len(files)
+    paths, labels = np.array(paths), np.array(labels)
+
+    tr_p, rest_p, tr_y, rest_y = train_test_split(
+        paths, labels, test_size=val_size + test_size, stratify=labels, random_state=seed)
+    va_p, te_p, va_y, te_y = train_test_split(
+        rest_p, rest_y, test_size=test_size / (val_size + test_size), stratify=rest_y,
+        random_state=seed)
+
+    splits = {"train": (tr_p, tr_y), "val": (va_p, va_y), "test": (te_p, te_y)}
+    assert not (set(tr_p) & set(va_p) or set(tr_p) & set(te_p) or set(va_p) & set(te_p)), \
+        "an image is in more than one split"
+    for split, (_, y) in splits.items():
+        counts = np.bincount(y, minlength=len(class_names))
+        assert counts.min() > 0, f"{split} split is missing a class: {dict(zip(class_names, counts))}"
+    return splits, class_names
+
+
+def _decode(path, label):
+    img = tf.io.decode_image(tf.io.read_file(path), channels=3, expand_animations=False)
+    img = tf.image.resize(img, IMG_SIZE)
+    return tf.cast(tf.round(img), tf.uint8), label       # uint8 keeps the cache small
+
+
+def make_dataset(paths, labels, batch_size: int, shuffle: bool) -> tf.data.Dataset:
+    ds = tf.data.Dataset.from_tensor_slices((paths, labels))
+    ds = ds.map(_decode, num_parallel_calls=tf.data.AUTOTUNE).cache()
+    if shuffle:
+        ds = ds.shuffle(len(paths), seed=42, reshuffle_each_iteration=True)
+    ds = ds.batch(batch_size).map(lambda x, y: (tf.cast(x, tf.float32), y))
+    return ds.prefetch(tf.data.AUTOTUNE)
+
+
 def load_datasets(data_dir: Path, batch_size: int):
-    common = dict(validation_split=0.2, seed=42, image_size=IMG_SIZE, batch_size=batch_size,
-                  label_mode="int")
-    train = tf.keras.utils.image_dataset_from_directory(data_dir, subset="training", **common)
-    val = tf.keras.utils.image_dataset_from_directory(data_dir, subset="validation",
-                                                      shuffle=False, **common)
-    class_names = train.class_names
-    auto = tf.data.AUTOTUNE
-    return train.cache().prefetch(auto), val.cache().prefetch(auto), class_names
+    splits, class_names = split_files(data_dir)
+    print("Images per class:")
+    print(f"  {'class':<20}{'train':>7}{'val':>6}{'test':>6}")
+    for i, name in enumerate(class_names):
+        row = [int((splits[s][1] == i).sum()) for s in ("train", "val", "test")]
+        print(f"  {name:<20}{row[0]:>7}{row[1]:>6}{row[2]:>6}")
+    tr_y = splits["train"][1]
+    weights = compute_class_weight("balanced", classes=np.arange(len(class_names)), y=tr_y)
+    class_weight = {i: float(w) for i, w in enumerate(weights)}
+    return (make_dataset(*splits["train"], batch_size, shuffle=True),
+            make_dataset(*splits["val"], batch_size, shuffle=False),
+            make_dataset(*splits["test"], batch_size, shuffle=False),
+            class_names, class_weight,
+            {s: len(splits[s][1]) for s in splits})
 
 
 def plot_confusion(cm: np.ndarray, labels: list[str], title: str, path: Path) -> None:
@@ -72,23 +127,51 @@ def cpu_latency_ms(model: tf.keras.Model, runs: int = 20) -> float:
     return (time.perf_counter() - start) / runs * 1000
 
 
-def train_one(name, train_ds, val_ds, class_names, epochs, pretrained) -> dict:
+def _callbacks(patience: int = 8):
+    return [tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=patience,
+                                             restore_best_weights=True),
+            tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=4)]
+
+
+def _backbone(model: tf.keras.Model):
+    return next((l for l in model.layers if isinstance(l, tf.keras.Model)
+                 and l.name != "augmentation"), None)
+
+
+def train_one(name, train_ds, val_ds, test_ds, class_names, class_weight, epochs, pretrained,
+              fine_tune_epochs) -> dict:
     print(f"\n=== {name} ===")
     builder = MODELS[name]
-    model = builder(len(class_names)) if name == "lightweight_cnn" else \
-        builder(len(class_names), pretrained=pretrained)
-    lr = 1e-3 if (name == "lightweight_cnn" or pretrained) else 3e-4
-    model.compile(optimizer=tf.keras.optimizers.Adam(lr),
-                  loss="sparse_categorical_crossentropy", metrics=["accuracy"])
-    history = model.fit(
-        train_ds, validation_data=val_ds, epochs=epochs,
-        callbacks=[tf.keras.callbacks.EarlyStopping(monitor="val_accuracy", patience=8,
-                                                    restore_best_weights=True),
-                   tf.keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=4)],
-    )
+    is_transfer = name != "lightweight_cnn"
+    model = builder(len(class_names), pretrained=pretrained) if is_transfer else \
+        builder(len(class_names))
+    lr = 1e-3 if (not is_transfer or pretrained) else 3e-4
+    loss = "sparse_categorical_crossentropy"
+    model.compile(optimizer=tf.keras.optimizers.Adam(lr), loss=loss, metrics=["accuracy"])
+    history = model.fit(train_ds, validation_data=val_ds, epochs=epochs,
+                        class_weight=class_weight, callbacks=_callbacks())
+    hist = {k: list(v) for k, v in history.history.items()}
 
-    y_true = np.concatenate([y.numpy() for _, y in val_ds])
-    y_pred = model.predict(val_ds, verbose=0).argmax(axis=1)
+    # Fine-tuning: unfreeze the top of the ImageNet backbone and train slowly.
+    base = _backbone(model) if (is_transfer and pretrained and fine_tune_epochs) else None
+    if base is not None:
+        base.trainable = True
+        n_frozen = int(len(base.layers) * 0.7)
+        for layer in base.layers[:n_frozen]:
+            layer.trainable = False
+        for layer in base.layers:
+            if isinstance(layer, tf.keras.layers.BatchNormalization):
+                layer.trainable = False
+        print(f"Fine-tuning top {len(base.layers) - n_frozen} backbone layers at lr 1e-5")
+        model.compile(optimizer=tf.keras.optimizers.Adam(1e-5), loss=loss, metrics=["accuracy"])
+        ft = model.fit(train_ds, validation_data=val_ds, epochs=fine_tune_epochs,
+                       class_weight=class_weight, callbacks=_callbacks(patience=5))
+        for k, v in ft.history.items():
+            hist.setdefault(k, []).extend(v)
+
+    val_acc = float(model.evaluate(val_ds, verbose=0)[1])
+    y_true = np.concatenate([y.numpy() for _, y in test_ds])
+    y_pred = model.predict(test_ds, verbose=0).argmax(axis=1)
     labels = list(range(len(class_names)))
     cm = confusion_matrix(y_true, y_pred, labels=labels)
     report = classification_report(y_true, y_pred, labels=labels, target_names=class_names,
@@ -98,14 +181,16 @@ def train_one(name, train_ds, val_ds, class_names, epochs, pretrained) -> dict:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     model.save(OUT_DIR / f"{name}.keras")
     export_tflite(model, OUT_DIR / f"{name}.tflite")
-    plot_confusion(cm, class_names, f"{name} - validation", RESULTS_DIR / f"{name}_confusion.png")
+    plot_confusion(cm, class_names, f"{name} - test set", RESULTS_DIR / f"{name}_confusion.png")
 
-    best = int(np.argmax(history.history["val_accuracy"]))
+    best = int(np.argmin(hist["val_loss"]))
     metrics = {
-        "model": name, "pretrained": bool(pretrained) if name != "lightweight_cnn" else False,
-        "epochs_run": len(history.history["loss"]), "best_epoch": best + 1,
-        "train_accuracy": round(float(history.history["accuracy"][best]), 4),
-        "val_accuracy": round(float(report["accuracy"]), 4),
+        "model": name, "pretrained": bool(pretrained) if is_transfer else False,
+        "fine_tuned": base is not None,
+        "epochs_run": len(hist["loss"]), "best_epoch": best + 1,
+        "train_accuracy": round(float(hist["accuracy"][best]), 4),
+        "val_accuracy": round(val_acc, 4),
+        "test_accuracy": round(float(report["accuracy"]), 4),
         "macro_f1": round(float(report["macro avg"]["f1-score"]), 4),
         "params": int(model.count_params()),
         "cpu_ms_per_image": round(cpu_latency_ms(model), 1),
@@ -115,7 +200,7 @@ def train_one(name, train_ds, val_ds, class_names, epochs, pretrained) -> dict:
         "per_class": {c: {k: round(v, 4) for k, v in report[c].items()} for c in class_names},
     }
     (RESULTS_DIR / f"{name}_metrics.json").write_text(json.dumps(metrics, indent=2))
-    print(f"{name}: val accuracy {metrics['val_accuracy']:.2%}, "
+    print(f"{name}: test accuracy {metrics['test_accuracy']:.2%}, macro F1 {metrics['macro_f1']:.3f}, "
           f"{metrics['cpu_ms_per_image']} ms/image on this CPU")
     return metrics
 
@@ -128,22 +213,30 @@ def main() -> None:
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--no-pretrained", action="store_true",
                     help="train the transfer models from scratch (no ImageNet weights)")
+    ap.add_argument("--fine-tune-epochs", type=int, default=15,
+                    help="extra epochs with the top of the ImageNet backbone unfrozen (0 = skip)")
     args = ap.parse_args()
 
     if not args.data.exists():
         raise SystemExit(f"{args.data} not found - see README 'Leaf disease dataset'.")
     tf.keras.utils.set_random_seed(42)
-    train_ds, val_ds, class_names = load_datasets(args.data, args.batch_size)
-    print("Classes:", class_names)
+    train_ds, val_ds, test_ds, class_names, class_weight, sizes = load_datasets(args.data,
+                                                                               args.batch_size)
+    print("Classes:", class_names, "| class weights:",
+          {class_names[i]: round(w, 2) for i, w in class_weight.items()})
 
-    results = [train_one(m, train_ds, val_ds, class_names, args.epochs, not args.no_pretrained)
+    results = [train_one(m, train_ds, val_ds, test_ds, class_names, class_weight, args.epochs,
+                         not args.no_pretrained, args.fine_tune_epochs)
                for m in args.models]
 
-    lines = ["| Model | Val accuracy | Macro F1 | Train accuracy | Params | CPU ms/image | TFLite MB |",
-             "|---|---:|---:|---:|---:|---:|---:|"]
+    lines = [f"Stratified split: {sizes['train']} train / {sizes['val']} val / {sizes['test']} test images. "
+             "Test accuracy and macro F1 are on the held-out test set.", "",
+             "| Model | Test accuracy | Macro F1 | Val accuracy | Train accuracy | Params | CPU ms/image | TFLite MB |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|"]
     for r in results:
-        lines.append(f"| {r['model']} | {r['val_accuracy']:.2%} | {r['macro_f1']:.3f} | "
-                     f"{r['train_accuracy']:.2%} | {r['params']:,} | {r['cpu_ms_per_image']} | {r['tflite_mb']} |")
+        lines.append(f"| {r['model']} | {r['test_accuracy']:.2%} | {r['macro_f1']:.3f} | "
+                     f"{r['val_accuracy']:.2%} | {r['train_accuracy']:.2%} | {r['params']:,} | "
+                     f"{r['cpu_ms_per_image']} | {r['tflite_mb']} |")
     table = "\n".join(lines)
     (RESULTS_DIR / "comparison.md").write_text(table + "\n")
     print("\n" + table)
