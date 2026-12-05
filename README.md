@@ -73,7 +73,7 @@ Real field log from December 2023 (soil moisture %): 92, 89, 85, 79, 76, 74, 70 
 - **MobileNetV2 is the best model**, at 92.7% test accuracy, and is the one to deploy on the Pi. It is also faster and half the size of NASNetMobile.
 - **Yellow vein mosaic is detected perfectly** (55 / 55 by both transfer models). This is the disease that matters most, because it spreads by whitefly and infected plants must be removed.
 - Almost all mistakes are **healthy vs insect damage** (MobileNetV2: 5 healthy leaves called insect damage, 6 the other way). Small bite holes are easy to miss at 224 × 224 pixels.
-- **The lightweight CNN did not converge in this run.** It predicted "insect damage" for every test photo. Its BatchNorm layers used the default slow moving average, and with only ~22 training steps per epoch they never settled. The code now uses a faster BatchNorm momentum and a gentler learning rate for models trained from scratch.
+- **The lightweight CNN did not converge in this run.** It predicted "insect damage" for every test photo. Its BatchNorm layers used the default slow moving average, and with only ~22 training steps per epoch they never settled. The code now uses a faster BatchNorm momentum and a gentler learning rate for models trained from scratch. **After the fix**, a 15-epoch CPU run on the same split reached **88.74% test accuracy** (macro F1 0.881, 53 / 55 yellow vein mosaic), and was still improving. That is only 4 points behind MobileNetV2 with 16× fewer parameters and a 0.2 MB TFLite file.
 - This is a different image set and split from the prototype's 1,248 images, so these numbers are not directly comparable with the original MMNet's 97.31%.
 
 ## Project structure

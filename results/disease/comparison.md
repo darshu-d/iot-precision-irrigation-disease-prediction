@@ -13,3 +13,5 @@ Test-set confusion matrices (rows = actual healthy / insect_damage / yellow_vein
 - nasnet_mobile: [[31, 5, 0], [7, 53, 0], [0, 0, 55]]
 
 Google Colab, T4 GPU, `python -m disease.train --epochs 40`, 5 December 2026.
+
+After the BatchNorm / learning-rate fix (commit after c6297fb), lightweight_cnn retrained locally on CPU for 15 epochs on the same split: test accuracy 88.74%, macro F1 0.881, val accuracy 90.67%, train accuracy 92.44%, confusion [[30, 6, 0], [7, 51, 2], [0, 2, 53]].
