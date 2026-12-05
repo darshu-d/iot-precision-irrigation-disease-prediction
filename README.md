@@ -60,7 +60,21 @@ Real field log from December 2023 (soil moisture %): 92, 89, 85, 79, 76, 74, 70 
 - In the **end-to-end MQTT test** (controller + 2 simulated zones × 25 readings), soil moisture stayed between 61% and 83%. The pump was switched on 12 times and was never on while it rained ([`results/e2e_simulation_log.csv`](results/e2e_simulation_log.csv)).
 - The simulated data has deliberate noise near the class boundaries, so these accuracies are lower than the prototype's 97.61% and should not be compared one-to-one.
 
-**Leaf disease models.** *To be filled after Colab training* (see below). `disease/train.py` makes a stratified 70 / 15 / 15 train / validation / test split (every class in every split, no image in two splits). It uses class weights for the uneven classes, and fine-tunes the top of the ImageNet backbones. Validation is used only for early stopping; scores are reported on the held-out test set in `results/disease/comparison.md`.
+**Leaf disease models.** Trained on Google Colab (T4 GPU) on 1,002 photos from the public Okra Leaf Bangladesh dataset (242 healthy, 395 insect damage, 365 yellow vein mosaic).
+
+`disease/train.py` makes a stratified 70 / 15 / 15 split: 701 train, 150 validation and 151 test photos. Every class is in every part and no photo is in two. It uses class weights for the uneven classes, and fine-tunes the top 30% of each ImageNet backbone at a learning rate of 1e-5. Validation is used only for early stopping. All scores are on the **151 held-out test photos** ([`results/disease/comparison.md`](results/disease/comparison.md)).
+
+| Model | Test accuracy | Macro F1 | Params | CPU ms / image | TFLite size |
+|---|---:|---:|---:|---:|---:|
+| **MobileNetV2** (ImageNet, fine-tuned) | **92.72%** | **0.919** | 2.26 M | 148 | 2.5 MB |
+| NASNetMobile (ImageNet, fine-tuned) | 92.05% | 0.912 | 4.27 M | 196 | 5.1 MB |
+| Lightweight CNN (from scratch) | 39.74% | 0.190 | 0.14 M | 88 | 0.2 MB |
+
+- **MobileNetV2 is the best model**, at 92.7% test accuracy, and is the one to deploy on the Pi. It is also faster and half the size of NASNetMobile.
+- **Yellow vein mosaic is detected perfectly** (55 / 55 by both transfer models). This is the disease that matters most, because it spreads by whitefly and infected plants must be removed.
+- Almost all mistakes are **healthy vs insect damage** (MobileNetV2: 5 healthy leaves called insect damage, 6 the other way). Small bite holes are easy to miss at 224 × 224 pixels.
+- **The lightweight CNN did not converge in this run.** It predicted "insect damage" for every test photo. Its BatchNorm layers used the default slow moving average, and with only ~22 training steps per epoch they never settled. The code now uses a faster BatchNorm momentum and a gentler learning rate for models trained from scratch.
+- This is a different image set and split from the prototype's 1,248 images, so these numbers are not directly comparable with the original MMNet's 97.31%.
 
 ## Project structure
 

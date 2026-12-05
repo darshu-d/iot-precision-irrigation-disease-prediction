@@ -18,19 +18,25 @@ def augmentation() -> tf.keras.Sequential:
     ], name="augmentation")
 
 
+def _bn() -> layers.BatchNormalization:
+    # momentum 0.9 (Keras default 0.99): with ~20 steps per epoch on a small dataset the
+    # default moving averages never settle, so the model collapses at inference time.
+    return layers.BatchNormalization(momentum=0.9)
+
+
 def lightweight_cnn(num_classes: int, img_size=IMG_SIZE) -> tf.keras.Model:
     inputs = layers.Input(shape=img_size + (3,))
     x = augmentation()(inputs)
     x = layers.Rescaling(1.0 / 255)(x)
     x = layers.Conv2D(32, 3, strides=2, padding="same", use_bias=False)(x)
-    x = layers.BatchNormalization()(x)
+    x = _bn()(x)
     x = layers.ReLU()(x)
     for filters in (32, 64, 128, 256):
         x = layers.SeparableConv2D(filters, 3, padding="same", use_bias=False)(x)
-        x = layers.BatchNormalization()(x)
+        x = _bn()(x)
         x = layers.ReLU()(x)
         x = layers.SeparableConv2D(filters, 3, padding="same", use_bias=False)(x)
-        x = layers.BatchNormalization()(x)
+        x = _bn()(x)
         x = layers.ReLU()(x)
         x = layers.MaxPooling2D()(x)
     x = layers.GlobalAveragePooling2D()(x)
