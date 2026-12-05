@@ -145,11 +145,13 @@ def train_one(name, train_ds, val_ds, test_ds, class_names, class_weight, epochs
     is_transfer = name != "lightweight_cnn"
     model = builder(len(class_names), pretrained=pretrained) if is_transfer else \
         builder(len(class_names))
-    lr = 1e-3 if (not is_transfer or pretrained) else 3e-4
+    # Frozen ImageNet backbones can take 1e-3; networks trained from scratch need a gentler rate.
+    lr = 1e-3 if (is_transfer and pretrained) else 5e-4
     loss = "sparse_categorical_crossentropy"
     model.compile(optimizer=tf.keras.optimizers.Adam(lr), loss=loss, metrics=["accuracy"])
     history = model.fit(train_ds, validation_data=val_ds, epochs=epochs,
-                        class_weight=class_weight, callbacks=_callbacks())
+                        class_weight=class_weight,
+                        callbacks=_callbacks(patience=8 if (is_transfer and pretrained) else 12))
     hist = {k: list(v) for k, v in history.history.items()}
 
     # Fine-tuning: unfreeze the top of the ImageNet backbone and train slowly.
